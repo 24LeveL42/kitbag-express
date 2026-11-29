@@ -12,7 +12,7 @@
     const q = new URLSearchParams(location.search).get('today'); // ?today=2027-01-05 to demo
     return L.parseDate(q) ? q : L.toISO(new Date());
   };
-  const go = (path) => { location.hash = '#/' + path; };
+  const go = (path) => { location.hash = '#' + (path ? path.replace('/', '-') : 'home'); };
 
   const ICON = {
     back: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -36,7 +36,7 @@
   /* ---------- shared bits ---------- */
   const topbar = (back, label, dark) => `
     <div class="topbar${dark ? ' dark' : ''}">
-      <a class="iconbtn" href="#/${back}" aria-label="Back">${ICON.back}</a>
+      <a class="iconbtn" href="#${back ? back.replace('/', '-') : 'home'}" aria-label="Back">${ICON.back}</a>
       <div class="label">${esc(label)}</div>
     </div>`;
   const progress = (n) => `<div class="progress" aria-hidden="true">${[1, 2, 3].map((i) => `<span class="${i <= n ? 'on' : ''}"></span>`).join('')}</div>`;
@@ -84,8 +84,8 @@
           <div class="feature">${ICON.pin}Waiting at camp Day 1</div>
         </div>
         <div class="grow"></div>
-        <a class="btn" href="#/register">Book my ICT pickup</a>
-        ${has ? '<a class="btn ghost" href="#/track">My bookings</a>' : ''}
+        <a class="btn" href="#register">Book my ICT pickup</a>
+        ${has ? '<a class="btn ghost" href="#track">My bookings</a>' : ''}
         <div class="notice">${esc(CFG.motto)}</div>
       </div>
     </section>`;
@@ -332,12 +332,12 @@
         <div class="pad">
           <h2 class="title">My bookings</h2>
           ${S.bookings.length ? `<div class="blist">${S.bookings.map((b) => `
-            <a class="card bitem" href="#/track/${esc(b.id)}">
+            <a class="card bitem" href="#track-${esc(b.id)}">
               <div><div class="eyebrow">${esc(b.id)}</div><div style="font-weight:600;margin-top:4px">ICT ${esc(L.fmt(b.ict.start, { day: 'numeric', month: 'short' }))} – ${esc(L.fmt(b.ict.end, { day: 'numeric', month: 'short', year: 'numeric' }))}</div><div class="sub" style="font-size:13px">${esc(L.STEPS[L.statusOn(b.schedule, today())])}</div></div>
               ${ICON.back.replace('<svg', '<svg style="transform:rotate(180deg);width:20px;height:20px"')}
             </a>`).join('')}</div>` : '<div class="empty">No bookings yet.</div>'}
           <div class="grow"></div>
-          <a class="btn" href="#/register">Book another ICT</a>
+          <a class="btn" href="#register">Book another ICT</a>
         </div>
       </section>`;
     }
@@ -368,7 +368,7 @@
             <div class="txt"><b>${esc(t)}</b><span>${esc(sub)}</span></div>
           </li>`).join('')}</ol>
         <div class="grow"></div>
-        <a class="btn dark" href="#/tag/${esc(b.id)}">View my bag tag</a>
+        <a class="btn dark" href="#tag-${esc(b.id)}">View my bag tag</a>
         ${wa}
       </div>
     </section>`;
@@ -399,15 +399,16 @@
         </div>
         <div class="grow"></div>
         <button class="btn dark no-print" type="button" onclick="window.print()">Print tag</button>
-        <a class="btn ghost no-print" href="#/">Done</a>
+        <a class="btn ghost no-print" href="#home">Done</a>
       </div>
     </section>`;
   }
 
   /* ---------- router ---------- */
-  const routes = { '': Home, register: Register, book: Book, pay: Pay, track: Track, tag: Tag };
+  const routes = { '': Home, home: Home, register: Register, book: Book, pay: Pay, track: Track, tag: Tag };
   function render() {
-    const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
+    const m = location.hash.replace(/^#\/?/, '').match(/^([^-/]*)[-/]?(.*)$/);
+    const name = m[1], arg = m[2];
     const screen = routes[name] || Home;
     const html = screen(arg ? decodeURIComponent(arg) : undefined);
     if (html === '') return; // redirected

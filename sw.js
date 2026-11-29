@@ -1,5 +1,5 @@
 /* Kitbag Express service worker: offline app shell. Bump VERSION when you deploy changes. */
-const VERSION = 'kbx-v1';
+const VERSION = 'kbx-v2';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'js/config.js', 'js/logic.js', 'js/app.js',
   'manifest.webmanifest', 'assets/logo-lockup.jpg', 'assets/icon-192.png', 'assets/icon-512.png'
