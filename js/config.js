@@ -1,5 +1,13 @@
-/* Kitbag Express · business settings. Edit these, no code changes needed. */
-window.KBX_CONFIG = {
+/* Kitbag Express · business settings. Edit these, no code changes needed.
+   This same file is also pasted into Google Apps Script as config.gs, so prices stay in sync. */
+(typeof window !== 'undefined' ? window : globalThis).KBX_CONFIG = {
+  // Google Apps Script web app URL (ends in /exec). Leave '' for DEMO mode:
+  // orders then stay on this device and the admin page reads them from here.
+  apiUrl: '',
+
+  // Where customers send PayNow. Fill in one of these.
+  paynow: { uen: '', mobile: '', name: 'Kitbag Express' },
+
   brand: 'Kitbag Express',
   tagline: 'We collect. We store. We return.',
   motto: 'Your kit, our mission.',

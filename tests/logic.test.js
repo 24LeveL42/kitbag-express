@@ -70,4 +70,35 @@ t('booking id', () => {
   assert.strictEqual(L.bookingId('2027-01-11', 42), 'KBX-2701-0042');
 });
 
+const CFG2 = Object.assign({ camps: ['Camp A'] }, CFG);
+const good = { name: 'Hafiz', rank: '3SG', unit: 'Alpha', mobile: '9123 4567', email: 'h@x.sg', postal: '520123', address: '1 Road', camp: 'Camp A', ictStart: '2027-01-11', ictEnd: '2027-01-21', daysBefore: 2 };
+
+t('buildOrder: server sets price and schedule, ignores client price', () => {
+  const r = L.buildOrder(Object.assign({ price: 1 }, good), '2026-12-01', CFG2);
+  assert.ok(r.order, r.error);
+  assert.strictEqual(r.order.price, 42);
+  assert.strictEqual(r.order.homePickup, '2027-01-09');
+  assert.strictEqual(r.order.status, 'pending_payment');
+  assert.strictEqual(r.order.mobile, '91234567');
+});
+
+t('buildOrder: rejects expired pickup tier', () => {
+  const r = L.buildOrder(Object.assign({}, good, { daysBefore: 3 }), '2027-01-08', CFG2);
+  assert.match(r.error, /no longer available/);
+});
+
+t('buildOrder: rejects unknown camp and bad mobile', () => {
+  assert.match(L.buildOrder(Object.assign({}, good, { camp: 'X' }), '2026-12-01', CFG2).error, /camp/);
+  assert.match(L.buildOrder(Object.assign({}, good, { mobile: '123' }), '2026-12-01', CFG2).error, /mobile/);
+});
+
+t('status flow', () => {
+  assert.strictEqual(L.nextStatus('pending_payment'), 'paid');
+  assert.strictEqual(L.nextStatus('camp_collected'), 'returned');
+  assert.strictEqual(L.nextStatus('returned'), null);
+  assert.strictEqual(L.nextStatus('cancelled'), null);
+  assert.strictEqual(L.statusInfo('at_camp').step, 2);
+  assert.ok(!L.isStatus('hacked'));
+});
+
 console.log(`\n${n} tests passed`);

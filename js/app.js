@@ -2,6 +2,7 @@
 (function () {
   const CFG = window.KBX_CONFIG;
   const L = window.KBX;
+  const API = window.KBX_API;
   const app = document.getElementById('app');
 
   /* ---------- helpers ---------- */
@@ -24,7 +25,7 @@
   };
 
   /* ---------- storage (localStorage for now; swap for a backend later) ---------- */
-  const KEY = 'kbx.v1';
+  const KEY = 'kbx.v2';
   function load() {
     try { return Object.assign({ profile: {}, draft: {}, bookings: [], seq: 0 }, JSON.parse(localStorage.getItem(KEY) || '{}')); }
     catch (e) { return { profile: {}, draft: {}, bookings: [], seq: 0 }; }
@@ -60,7 +61,7 @@
 
   /* ---------- screens ---------- */
   function Home() {
-    const has = S.bookings.length > 0;
+    const has = S.bookings.length > 0 || API.live;
     return `
     <section class="screen">
       <div class="hero">
@@ -85,8 +86,9 @@
         </div>
         <div class="grow"></div>
         <a class="btn" href="#register">Book my ICT pickup</a>
-        ${has ? '<a class="btn ghost" href="#track">My bookings</a>' : ''}
+        ${has ? '<a class="btn ghost" href="#track">My bookings / find a booking</a>' : ''}
         <div class="notice">${esc(CFG.motto)}</div>
+        ${API.live ? '' : '<a class="notice" href="admin.html" style="display:block">Owner dashboard (demo)</a>'}
       </div>
     </section>`;
   }
@@ -277,7 +279,7 @@
       ${topbar('book', 'Step 3 of 3')}
       <div class="pad">
         ${progress(3)}
-        <h2 class="title">Confirm and pay</h2>
+        <h2 class="title">Confirm booking</h2>
         <div class="card">
           <div class="row"><b style="font-size:16px;font-weight:700">ICT pack · 2 trips</b><b>${money(base)}</b></div>
           ${late > 0 ? `<div class="row"><span>Late pickup · ${d.daysBefore} day${d.daysBefore > 1 ? 's' : ''} before</span><b>+ ${money(late)}</b></div>` : ''}
@@ -289,126 +291,187 @@
           <div class="divider"></div>
           <div class="row"><b style="font-size:16px;font-weight:700">Total</b><span class="price-big" style="font-size:26px">${money(price)}</span></div>
         </div>
-        <form id="f">
-          <div class="legend" id="payLbl">Pay with</div>
-          <div role="radiogroup" aria-labelledby="payLbl" style="display:flex;flex-direction:column;gap:10px">
-            <label class="payopt"><input type="radio" name="pay" value="paynow" checked>PayNow</label>
-            <label class="payopt"><input type="radio" name="pay" value="card">Credit / debit card</label>
-          </div>
-          <p class="sub" style="font-size:13px">${esc(CFG.reschedulePolicy)}</p>
-          <button class="btn" type="submit">Pay ${money(price)}</button>
-          <div class="notice">Demo mode: no real payment is taken yet.</div>
-        </form>
+        <div class="card" style="background:var(--paper)">
+          <div class="eyebrow">How payment works</div>
+          <div style="font-size:14px;line-height:1.5">1. Tap <b>Place booking</b> to get your booking ID.<br>2. PayNow ${money(price)} with the booking ID as the reference.<br>3. We confirm by email once payment is in.</div>
+        </div>
+        <p class="sub" style="font-size:13px">${esc(CFG.reschedulePolicy)}</p>
+        <div class="grow"></div>
+        <div id="payErr" class="errmsg" role="alert"></div>
+        <button class="btn" type="button" id="place">Place booking · ${money(price)}</button>
+        ${API.live ? '' : '<div class="notice">Demo mode: booking is saved on this device only.</div>'}
       </div>
     </section>`;
   }
   Pay.mount = function () {
-    const f = document.getElementById('f');
-    if (!f) return;
-    f.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const d = S.draft;
-      const seq = (S.seq || 0) + 1;
-      const booking = {
-        id: L.bookingId(d.start, seq),
-        createdAt: new Date().toISOString(),
-        profile: Object.assign({}, S.profile),
-        ict: { start: d.start, end: d.end, camp: d.camp },
-        daysBefore: d.daysBefore,
-        price: L.priceFor(d.daysBefore, CFG),
-        schedule: L.schedule(d.start, d.end, d.daysBefore, CFG),
-        payment: { method: new FormData(f).get('pay'), status: 'demo' }
-      };
-      set({ bookings: [booking].concat(S.bookings), seq, draft: {} });
-      go('track/' + booking.id);
+    const btn = document.getElementById('place');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const d = S.draft, p = S.profile;
+      btn.disabled = true;
+      btn.textContent = 'Placing booking…';
+      document.getElementById('payErr').textContent = '';
+      try {
+        const order = await API.createBooking({
+          name: p.name, rank: p.rank, unit: p.unit, mobile: p.mobile, email: p.email,
+          postal: p.postal, unitNo: p.unitNo, address: p.address, notes: p.notes,
+          camp: d.camp, ictStart: d.start, ictEnd: d.end, daysBefore: d.daysBefore
+        });
+        const refs = [{ id: order.id, mobile: order.mobile }].concat(S.bookings.filter((x) => x.id !== order.id));
+        set({ bookings: refs, draft: {} });
+        go('track/' + order.id);
+      } catch (err) {
+        document.getElementById('payErr').textContent = err.message;
+        btn.disabled = false;
+        btn.textContent = 'Try again';
+      }
     });
   };
 
+  /* ---------- screens that load from the server ---------- */
+  const loading = (back, label) => `<section class="screen">${topbar(back, label)}<div class="pad"><div class="empty" id="ld">Loading…</div></div></section>`;
+  const failed = (msg) => `<div class="empty">${esc(msg)}</div><a class="btn ghost" href="#track">Back to my bookings</a>`;
+  function refFor(id) { return S.bookings.find((x) => x.id === id); }
+  async function fetchOrder(id) {
+    const r = refFor(id);
+    if (!r) throw new Error('Booking not found on this phone. Use "Find a booking" with your mobile number.');
+    return API.getBooking(r.id, r.mobile);
+  }
+  function payBox(o) {
+    const pn = CFG.paynow;
+    const to = pn.uen ? `UEN <b>${esc(pn.uen)}</b>` : pn.mobile ? `mobile <b>${esc(pn.mobile)}</b>` : '<b>[PayNow UEN coming]</b>';
+    return `
+      <div class="card" style="border:2px solid var(--olive)">
+        <div class="eyebrow">Pay now to confirm</div>
+        <div class="row"><span>Amount</span><b class="price-big" style="font-size:24px">${money(o.price)}</b></div>
+        <div class="row"><span>PayNow to</span><span>${esc(pn.name)} · ${to}</span></div>
+        <div class="row"><span>Reference</span><b>${esc(o.id)}</b></div>
+        <button class="btn dark" type="button" data-copy="${esc(o.id)}" style="min-height:44px;font-size:15px">Copy reference</button>
+        <div class="hint" style="font-size:12px;color:var(--muted)">Open your bank app → PayNow → enter the amount and paste the reference. We confirm by email.</div>
+      </div>`;
+  }
+
   function Track(id) {
+    return id ? loading('track', 'Booking ' + id) : loading('', 'My bookings');
+  }
+  Track.mount = async function (rawId) {
+    const id = rawId ? decodeURIComponent(rawId) : '';
+    const scr = app.querySelector('.screen');
     if (!id) {
-      return `
-      <section class="screen">
+      const orders = await Promise.all(S.bookings.map((r) => API.getBooking(r.id, r.mobile).catch(() => null)));
+      scr.innerHTML = `
         ${topbar('', 'My bookings')}
         <div class="pad">
           <h2 class="title">My bookings</h2>
-          ${S.bookings.length ? `<div class="blist">${S.bookings.map((b) => `
-            <a class="card bitem" href="#track-${esc(b.id)}">
-              <div><div class="eyebrow">${esc(b.id)}</div><div style="font-weight:600;margin-top:4px">ICT ${esc(L.fmt(b.ict.start, { day: 'numeric', month: 'short' }))} – ${esc(L.fmt(b.ict.end, { day: 'numeric', month: 'short', year: 'numeric' }))}</div><div class="sub" style="font-size:13px">${esc(L.STEPS[L.statusOn(b.schedule, today())])}</div></div>
+          ${orders.some(Boolean) ? `<div class="blist">${orders.filter(Boolean).map((o) => `
+            <a class="card bitem" href="#track-${esc(o.id)}">
+              <div><div class="eyebrow">${esc(o.id)}</div><div style="font-weight:600;margin-top:4px">ICT ${esc(L.fmt(o.ictStart, { day: 'numeric', month: 'short' }))} – ${esc(L.fmt(o.ictEnd, { day: 'numeric', month: 'short', year: 'numeric' }))}</div><div class="sub" style="font-size:13px">${esc(L.statusInfo(o.status).label)}</div></div>
               ${ICON.back.replace('<svg', '<svg style="transform:rotate(180deg);width:20px;height:20px"')}
-            </a>`).join('')}</div>` : '<div class="empty">No bookings yet.</div>'}
+            </a>`).join('')}</div>` : '<div class="empty">No bookings on this phone yet.</div>'}
+          <form id="find" class="card" novalidate>
+            <div class="eyebrow">Find a booking</div>
+            <div class="grid2">
+              <div class="field" data-f="fid"><label for="fid">Booking ID</label><input id="fid" name="fid" placeholder="KBX-2701-0001" autocapitalize="characters"></div>
+              <div class="field" data-f="fmob"><label for="fmob">Mobile</label><input id="fmob" name="fmob" type="tel" inputmode="numeric" placeholder="9123 4567"></div>
+            </div>
+            <button class="btn dark" type="submit" style="min-height:48px;font-size:15px">Find booking</button>
+          </form>
           <div class="grow"></div>
-          <a class="btn" href="#register">Book another ICT</a>
-        </div>
-      </section>`;
+          <a class="btn" href="#register">Book an ICT</a>
+        </div>`;
+      const f = document.getElementById('find');
+      f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fid = f.fid.value.trim().toUpperCase(), mob = f.fmob.value.replace(/\s+/g, '');
+        try {
+          const o = await API.getBooking(fid, mob);
+          set({ bookings: [{ id: o.id, mobile: o.mobile }].concat(S.bookings.filter((x) => x.id !== o.id)) });
+          go('track/' + o.id);
+        } catch (err) { showErrors(f, { fid: err.message }); }
+      });
+      return;
     }
-    const b = S.bookings.find((x) => x.id === id);
-    if (!b) return `<section class="screen">${topbar('track', 'Booking')}<div class="pad"><div class="empty">Booking not found.</div></div></section>`;
-    const step = L.statusOn(b.schedule, today());
-    const s = b.schedule;
+    let o;
+    try { o = await fetchOrder(id); } catch (err) { scr.querySelector('.pad').innerHTML = failed(err.message); return; }
+    const info = L.statusInfo(o.status);
+    const step = info.step;
     const items = [
-      ['Booked', 'Paid ' + money(b.price)],
-      ['Collected from home', L.fmt(s.homePickup)],
-      ['Dropped at camp', L.fmt(s.campDrop) + ' · before reporting time'],
-      ['Collected from camp', L.fmt(s.campCollect)],
-      ['Back at your door', L.fmt(s.homeReturn)]
+      ['Booked', o.status === 'pending_payment' ? 'Awaiting payment · ' + money(o.price) : 'Paid ' + money(o.price)],
+      ['Collected from home', L.fmt(o.homePickup)],
+      ['Dropped at camp', L.fmt(o.campDrop) + ' · before reporting time'],
+      ['Collected from camp', L.fmt(o.campCollect)],
+      ['Back at your door', L.fmt(o.homeReturn)]
     ];
-    const headline = ['Booked. We\'ll collect your bag on ' + L.fmt(s.homePickup) + '.', 'Your bag is safe with us. See you at camp.', 'Your bag is at camp. Good luck for ICT.', 'ICT done. Your bag is on the way home.', 'Your bag is home. See you next ICT.'][step];
-    const wa = CFG.whatsappNumber ? `<a class="btn ghost" href="https://wa.me/${esc(CFG.whatsappNumber)}?text=${encodeURIComponent('Hi Kitbag Express, booking ' + b.id)}" target="_blank" rel="noopener">WhatsApp support</a>` : '';
-    return `
-    <section class="screen">
+    const headline = o.status === 'cancelled' ? 'This booking is cancelled.'
+      : o.status === 'pending_payment' ? 'Almost done. PayNow to confirm your booking.'
+      : ['Confirmed. We\'ll collect your bag on ' + L.fmt(o.homePickup) + '.', 'Your bag is safe with us. See you at camp.', 'Your bag is at camp. Good luck for ICT.', 'ICT done. Your bag is on the way home.', 'Your bag is home. See you next ICT.'][step];
+    const wa = CFG.whatsappNumber ? `<a class="btn ghost" href="https://wa.me/${esc(CFG.whatsappNumber)}?text=${encodeURIComponent('Hi Kitbag Express, booking ' + o.id)}" target="_blank" rel="noopener">WhatsApp support</a>` : '';
+    scr.innerHTML = `
       <div class="hero" style="padding-top:0">
-        ${topbar('track', 'Booking ' + b.id, true).replace('class="topbar dark"', 'class="topbar dark" style="padding-left:0;padding-right:0"')}
-        <div class="eyebrow">${esc(L.STEPS[step])}</div>
+        ${topbar('track', 'Booking ' + o.id, true).replace('class="topbar dark"', 'class="topbar dark" style="padding-left:0;padding-right:0"')}
+        <div class="eyebrow">${esc(info.label)}</div>
         <h1 style="font-size:28px">${esc(headline)}</h1>
       </div>
       <div class="pad">
-        <ol class="timeline">${items.map(([t, sub], i) => `
-          <li class="${i < step || step === 4 ? 'done' : i === step ? 'now' : ''}">
-            <div class="rail"><div class="dot">${i < step || step === 4 ? ICON.tick : ''}</div>${i < items.length - 1 ? '<div class="line"></div>' : ''}</div>
+        ${o.status === 'pending_payment' ? payBox(o) : ''}
+        ${o.status === 'cancelled' ? '' : `<ol class="timeline">${items.map(([t, sub], i) => {
+          const pending = o.status === 'pending_payment';
+          const done = !pending && i <= step;
+          const now = !done && i === (pending ? 0 : step + 1);
+          return `
+          <li class="${done ? 'done' : now ? 'now' : ''}">
+            <div class="rail"><div class="dot">${done ? ICON.tick : ''}</div>${i < items.length - 1 ? '<div class="line"></div>' : ''}</div>
             <div class="txt"><b>${esc(t)}</b><span>${esc(sub)}</span></div>
-          </li>`).join('')}</ol>
+          </li>`; }).join('')}</ol>`}
         <div class="grow"></div>
-        <a class="btn dark" href="#tag-${esc(b.id)}">View my bag tag</a>
+        ${o.status === 'cancelled' ? '' : `<a class="btn dark" href="#tag-${esc(o.id)}">View my bag tag</a>`}
         ${wa}
-      </div>
-    </section>`;
-  }
+      </div>`;
+    scr.addEventListener('click', async (e) => {
+      const c = e.target.closest('[data-copy]');
+      if (!c) return;
+      try { await navigator.clipboard.writeText(c.dataset.copy); c.textContent = 'Copied ' + c.dataset.copy; }
+      catch (err) { c.textContent = 'Reference: ' + c.dataset.copy; }
+    });
+  };
 
-  function Tag(id) {
-    const b = S.bookings.find((x) => x.id === id);
-    if (!b) return `<section class="screen">${topbar('track', 'Bag tag')}<div class="pad"><div class="empty">Booking not found.</div></div></section>`;
-    const p = b.profile;
-    return `
-    <section class="screen">
-      ${topbar('track/' + b.id, 'Your bag tag')}
+  function Tag(id) { return loading('track', 'Your bag tag'); }
+  Tag.mount = async function (rawId) {
+    const id = decodeURIComponent(rawId || '');
+    const scr = app.querySelector('.screen');
+    let o;
+    try { o = await fetchOrder(id); } catch (err) { scr.querySelector('.pad').innerHTML = failed(err.message); return; }
+    scr.innerHTML = `
+      ${topbar('track/' + o.id, 'Your bag tag')}
       <div class="pad">
         <p class="sub no-print">This tag goes on your bag at pickup. Find your bag at the Kitbag Express drop point on Day 1.</p>
         <div class="tag">
           <div class="hole"><span></span></div>
           <div class="body">
-            <div class="head"><img src="assets/logo-lockup.jpg" alt="Kitbag Express"><span class="id">${esc(b.id)}</span></div>
-            <div><div class="k">Name</div><div class="name">${esc(p.rank)} ${esc(p.name)}</div></div>
+            <div class="head"><img src="assets/logo-lockup.jpg" alt="Kitbag Express"><span class="id">${esc(o.id)}</span></div>
+            <div><div class="k">Name</div><div class="name">${esc(o.rank)} ${esc(o.name)}</div></div>
             <div class="grid2">
-              <div><div class="k">Unit / Coy</div><div class="v">${esc(p.unit)}</div></div>
-              <div><div class="k">Camp</div><div class="v">${esc(b.ict.camp)}</div></div>
-              <div><div class="k">ICT</div><div class="v">${esc(L.fmt(b.ict.start, { day: 'numeric', month: 'short' }))} – ${esc(L.fmt(b.ict.end, { day: 'numeric', month: 'short', year: 'numeric' }))}</div></div>
-              <div><div class="k">Mobile</div><div class="v">${esc(p.mobile)}</div></div>
+              <div><div class="k">Unit / Coy</div><div class="v">${esc(o.unit)}</div></div>
+              <div><div class="k">Camp</div><div class="v">${esc(o.camp)}</div></div>
+              <div><div class="k">ICT</div><div class="v">${esc(L.fmt(o.ictStart, { day: 'numeric', month: 'short' }))} – ${esc(L.fmt(o.ictEnd, { day: 'numeric', month: 'short', year: 'numeric' }))}</div></div>
+              <div><div class="k">Mobile</div><div class="v">${esc(o.mobile)}</div></div>
             </div>
-            <div class="foot"><div class="qr">QR code<br>(phase 2)</div><div class="sub" style="font-size:13px">Driver scans at pickup and at camp drop-off. You get a notification each time.</div></div>
+            <div class="foot"><div class="qr">QR code<br>(coming)</div><div class="sub" style="font-size:13px">Driver scans at pickup and at camp drop-off. You get a notification each time.</div></div>
           </div>
         </div>
         <div class="grow"></div>
         <button class="btn dark no-print" type="button" onclick="window.print()">Print tag</button>
         <a class="btn ghost no-print" href="#home">Done</a>
-      </div>
-    </section>`;
-  }
+      </div>`;
+  };
 
   /* ---------- router ---------- */
   const routes = { '': Home, home: Home, register: Register, book: Book, pay: Pay, track: Track, tag: Tag };
   function render() {
-    const m = location.hash.replace(/^#\/?/, '').match(/^([^-/]*)[-/]?(.*)$/);
-    const name = m[1], arg = m[2];
+    const raw = location.hash.replace(/^#\/?/, '');
+    const cut = raw.search(/[-\/]/);
+    const name = cut < 0 ? raw : raw.slice(0, cut);
+    const arg = cut < 0 ? '' : raw.slice(cut + 1);
     const screen = routes[name] || Home;
     const html = screen(arg ? decodeURIComponent(arg) : undefined);
     if (html === '') return; // redirected
